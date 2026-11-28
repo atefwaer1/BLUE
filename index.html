@@ -180,6 +180,15 @@ textarea.in{min-height:80px;resize:vertical}
   background:var(--ink);color:#fff;padding:10px 18px;border-radius:12px;font-size:14px;font-weight:600;transition:.25s;z-index:80;max-width:90vw;text-align:center}
 #toast.show{opacity:1;transform:translateX(-50%)}
 
+
+/* ✨ Blue Private */
+.btn.bpbtn{background:linear-gradient(135deg,#0B2A5B,#123A78);color:#fff;border:1px solid #B8955A}
+.bplist{max-height:46vh;overflow-y:auto;border:1px solid var(--line);border-radius:12px;margin-top:6px;-webkit-overflow-scrolling:touch}
+.bprow{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer}
+.bprow:last-child{border-bottom:0}.bprow input{margin-top:4px;width:18px;height:18px;accent-color:#0B2A5B;flex:none}
+.bprow b{display:block;font-size:14px}.bprow small{display:block;font-size:12px;color:var(--muted)}
+.bprow.on{background:#EEF2F9}
+.bpcard{border-right:3px solid #B8955A}
 /* 🌐 بحث السوق — لون بنفسجي مختلف عن بحث وحداتنا */
 .mkentry{display:flex;align-items:center;gap:12px;width:100%;margin:2px 0 12px;padding:12px 14px;border:0;border-radius:16px;text-align:right;cursor:pointer;
   background:linear-gradient(135deg,#5B21B6,#7C3AED);color:#fff;box-shadow:0 6px 18px rgba(91,33,182,.28)}
@@ -1913,6 +1922,10 @@ function makeDemoStore(){
     },
     async deleteLeads(ids){ ids.forEach(id => delete db.leads[id]); persist(); },
     async addActivity(a){ db.activities.push(clone(a)); persist(); },
+    async saveOfferPhoto(b64){ const id = 'op' + uid(); db.offerPhotos = db.offerPhotos || {}; db.offerPhotos[id] = b64.length; persist(); return id; },
+    async createOffer(o){ const id = 'of' + uid(); db.offers = db.offers || {}; db.offers[id] = clone(o); persist(); return id; },
+    onOffers(cb){ return sub(() => { const all = Object.entries(db.offers || {}).map(([id, o]) => ({id, ...clone(o)}));
+      cb(BOSS_ROLES.includes(me.role) ? all : me.role === 'leader' ? all.filter(o => o.teamId === me.uid || o.by === me.uid) : all.filter(o => o.by === me.uid)); }); },
     onUnits(cb){ return sub(() => cb(clone(db.unitPages || {}))); },
     async userActs(uids){ return clone((db.activities || []).filter(a => uids.includes(a.by))); },
     async addUnit(id, data){
@@ -2047,6 +2060,14 @@ function makeFirebaseStore(){
       for(const part of chunks(ids)){ const b = db.batch(); part.forEach(id => b.delete(db.collection('leads').doc(id))); await b.commit(); }
     },
     async addActivity(a){ await db.collection('activities').add(a); },
+    async saveOfferPhoto(b64){ const ref = db.collection('offerPhotos').doc(); await ref.set({data:b64, at:Date.now()}); return ref.id; },
+    async createOffer(o){ const ref = db.collection('offers').doc(); await ref.set(o); return ref.id; },
+    onOffers(cb){
+      const snap = s => cb(s.docs.map(d => ({id:d.id, ...d.data()})));
+      if(BOSS_ROLES.includes(me.role)) return db.collection('offers').orderBy('createdAt', 'desc').limit(300).onSnapshot(snap, () => cb([]));
+      const q = me.role === 'leader' ? db.collection('offers').where('teamId', '==', me.uid) : db.collection('offers').where('by', '==', me.uid);
+      return q.onSnapshot(snap, () => cb([]));
+    },
     async userActs(uids){ const s = await db.collection('activities').where('by', 'in', uids.slice(0, 10)).limit(1500).get(); return s.docs.map(d => ({id:d.id, ...d.data()})); },
     onUnits(cb){
       return db.collection('unitPages').onSnapshot(s => { const o = {}; s.forEach(d => o[d.id] = d.data()); cb(o); }, onErr);
@@ -2337,6 +2358,114 @@ function marketResults(r){
     <button class="btn ghost block" style="margin-top:10px" onclick="App.mkReset()">بحث جديد</button>`;
 }
 
+/* =====================================================================
+   ✨ Blue Private — صفحة شيك خاصة بكل عميل بتتبعتله على واتساب
+   السيلز بيختار الوحدات، والعميل بيرد من الصفحة (عاجبني / مش مناسب /
+   معاينة / ميعاد المكالمة) والرد بيرجع هنا لوحده
+   ===================================================================== */
+const BP_MAX = 6, BP_PH = 6;
+const BP_SLOTS = {tonight:'النهارده بالليل', morning:'بكرة الصبح', wa:'واتساب بس', later:'لسه بيفكر'};
+const bpLink = id => location.origin + location.pathname.replace(/[^/]*$/, '') + 'offer.html#' + id;
+const bpForLead = id => (S.offers || []).filter(o => o.leadId === id).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+function bpTypeAr(u){ const t = String(u.type || '').toLowerCase().trim(); return AD_TYPE_AR[t] || u.type || UNIT_CATS[unitCat(u)] || 'وحدة'; }
+function bpUnitTitle(u){ return [bpTypeAr(u), unitArea(u) ? unitArea(u) + ' م²' : '', u.project].filter(Boolean).join(' · '); }
+// الوحدة زي ما العميل هيشوفها: من غير رقم المالك ولا كود داخلي
+function bpUnitPublic(u, kind){
+  const pr = unitPrice(u, kind);
+  return {id:u.id, type:bpTypeAr(u), project:u.project || '', phase:u.phase || '', area:unitArea(u) || '', beds:String(u.bedrooms || ''), baths:String(u.bathrooms || ''),
+    floor:String(u.floor || ''), finishing:u.finishing || '', delivery:u.delivery || '', furnished:FURNISH[u.furnished] || '', purpose:kind || u.purpose || '',
+    price:pr ? Math.round(pr) : 0, priceTxt:pr ? money(pr) : String(u.price || ''), photos:(u.photos || []).slice(0, BP_PH), hasLoc:!!u.loc,
+    loc:u.loc && u.loc.lat ? {lat:+u.loc.lat, lng:+u.loc.lng} : null};
+}
+function bpPick(l){
+  const kind = wantPurpose(l.clientType) || S._bpKind || 'rent';
+  const pre = matchUnits(l).slice(0, 12);
+  const sel = S._bpSel || (S._bpSel = pre.slice(0, 3).map(u => u.id));
+  const q = (S._bpQ || '').trim();
+  let more = [];
+  if(q.length >= 2){
+    const Q = parseUnitQuery(q);
+    more = uniqUnits(S.units.filter(u => !u.pendingDup && !['sold', 'hold'].includes(u.status) && unitMatchesQuery(u, Q))).slice(0, 25);
+  }
+  const ids = [...new Set([...sel, ...pre.map(u => u.id), ...more.map(u => u.id)])];
+  return {kind, sel, list:ids.map(unitById).filter(Boolean)};
+}
+function bpRow(u, sel, kind){
+  const on = sel.includes(u.id), ph = (u.photos || []).length;
+  return `<label class="bprow ${on ? 'on' : ''}" id="bpr_${u.id}"><input type="checkbox" ${on ? 'checked' : ''} onchange="App.bpToggle('${u.id}', this.checked)">
+    <div style="flex:1;min-width:0"><b>${esc(bpUnitTitle(u))}</b><small>${esc([u.bedrooms && u.bedrooms + ' غرف', FURNISH[u.furnished], unitPrice(u, kind) ? money(unitPrice(u, kind)) : u.price].filter(Boolean).join(' · '))}</small>
+    <small style="color:${ph ? '#0F766E' : '#B45309'}">${ph ? `📷 ${Math.min(ph, BP_PH)} صور` : '⚠️ مفيش صور — يفضل تضيف صور الأول'}</small></div></label>`;
+}
+function bpListHtml(l){
+  const {kind, sel, list} = bpPick(l);
+  return list.length ? list.map(u => bpRow(u, sel, kind)).join('') : `<div class="muted" style="padding:10px">مفيش وحدات مناسبة لطلبه. دوّر فوق باسم الكمبوند أو النوع.</div>`;
+}
+function bpSheet(l){
+  const {kind, sel} = bpPick(l);
+  const first = String(l.name || '').trim().split(/\s+/)[0] || '';
+  const greet = S._bpGreet != null ? S._bpGreet : (first ? 'أستاذ ' + first : '');
+  return `<div class="sheet-h"><div><h2>✨ عرض Blue Private</h2><span class="muted" style="font-size:12.5px">صفحة شيك ليه هو بس، بتتبعتله على واتساب</span></div><button class="x" onclick="App.open('${l.id}')">×</button></div>
+    <label class="f">العميل هيتنادى إزاي؟</label>
+    <input class="in" id="bpGreet" value="${esc(greet)}" placeholder="أستاذ محمد / مدام منى / دكتور أحمد" oninput="S._bpGreet=this.value">
+    ${!wantPurpose(l.clientType) ? `<label class="f">العرض</label><div class="chips" style="padding:0"><button class="chip ${kind === 'rent' ? 'on' : ''}" onclick="App.bpKind('rent')">إيجار</button><button class="chip ${kind === 'sale' ? 'on' : ''}" onclick="App.bpKind('sale')">بيع</button></div>` : ''}
+    <label class="f">كلمة منك للعميل (اختياري)</label>
+    <textarea class="in" id="bpNote" rows="2" placeholder="مثلاً: اخترتلك دول عشان قريبين من المدارس اللي سألت عليها" oninput="S._bpNote=this.value">${esc(S._bpNote || '')}</textarea>
+    <label class="f">اختار الوحدات (لحد ${BP_MAX}) — مختار <b id="bpCnt">${sel.length}</b></label>
+    <input class="in" id="bpQ" type="search" value="${esc(S._bpQ || '')}" placeholder="دوّر في الوحدات: شقة ذا أدرس 150 متر" oninput="App.bpSearch(this.value)">
+    <div id="bpList" class="bplist">${bpListHtml(l)}</div>
+    <button class="btn block" id="bpGo" style="margin-top:12px;background:var(--navy)" onclick="App.bpCreate('${l.id}')">✨ اعمل الصفحة وابعتها واتساب</button>
+    <div class="muted" style="font-size:12px;margin-top:6px;line-height:1.7">العميل هيشوف صور الوحدات والسعر والمساحة بس، من غير رقم المالك ولا رقم الوحدة. وهيشوف صورتك واسمك ورقمك.</div>`;
+}
+function bpLeadBlock(l){
+  const L = bpForLead(l.id); if(!L.length) return '';
+  return `<h3>✨ عروض Blue Private</h3>` + L.slice(0, 5).map(o => {
+    const r = o.resp || {}, likes = r.likes || {}, U = o.units || [];
+    const nm = id => { const u = U.find(x => x.id === id); return u ? `${u.type}${u.area ? ' ' + u.area + 'م' : ''}` : 'وحدة'; };
+    const lk = Object.entries(likes).filter(([, v]) => v === 'like').map(([k]) => nm(k)), no = Object.entries(likes).filter(([, v]) => v === 'no').map(([k]) => nm(k));
+    const vw = (r.viewing || []).map(nm);
+    return `<div class="card bpcard" style="margin-top:8px">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${arN(U.length, 'وحدة واحدة', 'وحدتين', 'وحدات')} · ${o.kind === 'sale' ? 'بيع' : 'إيجار'}</b><span class="muted" style="font-size:12px">${ago(o.createdAt)} · ${esc(o.byName || '')}</span></div>
+      <div style="font-size:13px;margin-top:6px;line-height:1.9">
+        ${r.seenAt ? `👀 فتح الصفحة ${ago(r.lastSeen || r.seenAt)}${r.opens > 1 ? ` (${r.opens} مرات)` : ''}` : '<span class="muted">⏳ لسه ما فتحش الصفحة</span>'}
+        ${r.slot ? `<br>📞 عايز نكلمه: <b>${esc(BP_SLOTS[r.slot] || r.slot)}</b>` : ''}
+        ${lk.length ? `<br>👍 عجبه: ${esc(lk.join('، '))}` : ''}${no.length ? `<br>👎 مش مناسب: ${esc(no.join('، '))}` : ''}
+        ${vw.length ? `<br>📅 <b>عايز يعاين:</b> ${esc(vw.join('، '))}` : ''}
+      </div>
+      <div class="row" style="gap:6px;margin-top:8px"><button class="btn ghost mini" onclick="App.bpCopy('${o.id}')">انسخ اللينك</button><a class="btn ghost mini" href="${esc(bpLink(o.id).replace('offer.html#', 'offer.html?preview=1#'))}" target="_blank" rel="noopener">شوف الصفحة</a>${l.phone ? `<button class="btn wa mini" onclick="App.bpWa('${o.id}')">${ICON.wa} ابعت تاني</button>` : ''}</div>
+    </div>`;
+  }).join('');
+}
+async function bpShrink(src, max = 1100){
+  const img = await loadImg(src); if(!img) return String(src).split(',')[1] || '';
+  const sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.8).split(',')[1];
+}
+function bpWaText(o){
+  const n = (o.units || []).length;
+  return `${o.greet ? o.greet + '، ' : ''}أهلاً بيك 👋\nمعاك ${o.agent && o.agent.name || S.me.name} من Blue Real Estate.\nجهزتلك ${n === 1 ? 'اختيار' : n === 2 ? 'اختيارين' : n + ' اختيارات'} على طلبك، تقدر تشوفهم براحتك من هنا:\n${bpLink(o.id)}\n\nومش هكلمك غير في الميعاد اللي تختاره من الصفحة 🙏`;
+}
+// العميل رد من الصفحة: إشعار للسيلز اللي بعت العرض
+function bpOnOffers(list){
+  const prev = S._bpPrev || {}, first = !S._bpReady, next = {};
+  list.forEach(o => {
+    const r = o.resp || {}; next[o.id] = JSON.stringify(r);
+    if(first || prev[o.id] === next[o.id] || o.by !== S.me.uid) return;
+    const p = prev[o.id] ? JSON.parse(prev[o.id]) : {}, who = o.greet || o.clientName || 'العميل';
+    const U = o.units || [], nm = id => { const u = U.find(x => x.id === id); return u ? `${u.type}${u.area ? ' ' + u.area + ' م²' : ''}${u.project ? ' · ' + u.project : ''}` : 'وحدة'; };
+    const add = (text, ic, kind) => notiAdd({key:`bp|${o.id}|${kind}`, k:'lead', leadId:o.leadId, ic, text, last:Date.now()});
+    if(r.seenAt && (r.opens || 0) > (p.opens || 0)) add(`${who} فاتح عرض Blue Private دلوقتي — ده وقت حلو تتواصل`, '👀', 'seen');
+    if(r.slot && r.slot !== p.slot) add(`${who} عايزك تكلمه: ${BP_SLOTS[r.slot] || r.slot}`, '📞', 'slot');
+    const pl = p.likes || {};
+    Object.entries(r.likes || {}).forEach(([k, v]) => { if(pl[k] !== v && v === 'like') add(`${who} عجبته: ${nm(k)}`, '👍', 'like' + k); });
+    const pv = new Set(p.viewing || []);
+    (r.viewing || []).forEach(k => { if(!pv.has(k)) add(`${who} عايز يعاين: ${nm(k)}`, '📅', 'vw' + k); });
+    beep(r.viewing && r.viewing.length > (p.viewing || []).length ? 'lead' : 'info');
+  });
+  S._bpPrev = next; S._bpReady = true;
+}
+
 /* ---------- إشعارات بتستنى لحد ما تدوس عليها، وكل إشعار بيفتح المحتوى بتاعه ---------- */
 const NOTI_MAX = 40, NOTI_SHOW = 3;
 function notiKey(k){ return 'blueNoti' + k + '_' + ((S.me && S.me.uid) || ''); }
@@ -2460,6 +2589,8 @@ function onAuth(me){
     if(S.me.role === 'sales') notiSeenSet(Date.now());
     S.leads = list; S.leadsLoaded = true; vwResume(); render();
   }));
+  S.offers = []; S._bpReady = false; S._bpPrev = {};
+  S.unsub.push(store.onOffers(list => { S.offers = list; try{ bpOnOffers(list); }catch(e){} }));
   S.unsub.push(store.onActivities(a => { S.acts = a; try{ notiFromActs(a); }catch(e){} if(S.tab === 'activity') render(); }));
   S.photoCache = {}; S.ownerCache = {}; S.inv = null; S.units = []; S.unitPages = {}; S._unitsSeen = false;
   S.unsub.push(store.onUnits(pages => { const prevReq = new Set((S.requests || []).map(r => r.id)), hadUnits = !!S._unitsSeen; setUnits(pages); S._unitsSeen = true;
@@ -3167,6 +3298,8 @@ function leadSheet(l){
   ${viewingLeadBlock(l)}
   ${l.assignedTo === S.me.uid && !isClosedSt(l.status) && !pxForLead(l.id).some(x => ['sent', 'active'].includes(x.st)) ? `<button class="btn ghost block" style="margin-top:8px;border-color:#67E8F9;color:#0E7490" onclick="App.pxSheet('${l.id}')">👥 ابعت زميل يعمل المعاينة مكاني</button>` : ''}
   ${pxLeadBlock(l)}
+  ${(l.assignedTo === S.me.uid || isAdmin()) && !isClosedSt(l.status) ? `<button class="btn block bpbtn" style="margin-top:8px" onclick="App.bpOpen('${l.id}')">✨ ابعتله عرض Blue Private (صفحة شيك على واتساب)</button>` : ''}
+  ${bpLeadBlock(l)}
   ${isClosedSt(l.status) ? `<div class="card" style="margin-top:10px;background:#ECFDF5;border-color:#6EE7B7"><b>🏆 ${STATUSES[l.status].label}</b>${l.closeRev === 'pend' ? ' <span class="muted" style="font-size:12.5px">· النقط مستنية موافقة المدير</span>' : ''}</div>`
     : (l.assignedTo === S.me.uid || isAdmin()) ? `<button class="btn block" style="margin-top:8px;background:#0F766E" onclick="App.closeSheet2('${l.id}')">🏆 تسجيل قفلة (بعنا أو أجّرنا للعميل ده)</button>` : ''}
   ${isArch(l) ? `<div class="card" style="margin-top:10px;background:#F8FAFC"><b>📦 العميل ده في الأرشيف</b><div class="muted" style="font-size:12.5px">مش ظاهر في القايمة الرئيسية. لو كلّمته وسجّلت أي نتيجة تانية هيرجع على طول.</div></div>` : ''}
@@ -5951,6 +6084,71 @@ Object.assign(App, {
     const url = mkSiteUrl(k, r); if(!url) return;
     if(MK_COPY[k] && r.place){ const kw = r.placeEn || r.place; try{ navigator.clipboard.writeText(kw).then(() => toast(`"${kw}" اتنسخ — الصقه في البحث`), () => {}); }catch(e){} }
     window.open(url, '_blank', 'noopener');
+  },
+});
+
+/* أزرار Blue Private */
+Object.assign(App, {
+  bpOpen(id){
+    const l = leadById(id); if(!l) return;
+    S._bpSel = null; S._bpQ = ''; S._bpNote = ''; S._bpGreet = null; S._bpKind = null; S._bpLead = id;
+    openSheet(bpSheet(l));
+  },
+  bpKind(k){ const l = leadById(S._bpLead); if(!l) return; S._bpKind = k; openSheet(bpSheet(l)); },
+  bpToggle(uid, on){
+    let sel = S._bpSel || [];
+    if(on && !sel.includes(uid)){ if(sel.length >= BP_MAX){ const c = document.querySelector(`#bpr_${uid} input`); if(c) c.checked = false; return toast(`أقصى حاجة ${BP_MAX} وحدات في العرض`); } sel = [...sel, uid]; }
+    if(!on) sel = sel.filter(x => x !== uid);
+    S._bpSel = sel;
+    const r = document.getElementById('bpr_' + uid); if(r) r.classList.toggle('on', on);
+    const c = $('#bpCnt'); if(c) c.textContent = sel.length;
+  },
+  bpSearch(v){ S._bpQ = v; const l = leadById(S._bpLead), box = $('#bpList'); if(l && box) box.innerHTML = bpListHtml(l); },
+  async bpCreate(id){
+    const l = leadById(id); if(!l) return;
+    const {kind} = bpPick(l), sel = (S._bpSel || []).map(unitById).filter(Boolean);
+    if(!sel.length) return toast('اختار وحدة واحدة على الأقل');
+    const greet = (($('#bpGreet') || {}).value || '').trim(), note = (($('#bpNote') || {}).value || '').trim();
+    if(!greet) return toast('اكتب العميل هيتنادى إزاي (مثلاً: أستاذ محمد)');
+    const me = staffInfo(S.me.uid);
+    if(!me.phone) toast('رقمك مش متسجّل في الأبلكيشن — العميل مش هيلاقي رقمك في الصفحة');
+    const b = $('#bpGo'); if(b){ b.disabled = true; b.textContent = 'بيجهّز الصفحة...'; }
+    // صور العرض: نسخة عليها علامة Blue ومتصغّرة، في مكان منفصل عن صور الوحدات الأصلية
+    const units = [];
+    try{
+      let k = 0; const tot = sel.reduce((n, u) => n + Math.min((u.photos || []).length, BP_PH), 0);
+      for(const u of sel){
+        const pu = bpUnitPublic(u, kind), ids = [];
+        for(const pid of (u.photos || []).slice(0, BP_PH)){
+          k++; if(b) b.textContent = `بيجهّز الصور ${k} من ${tot}...`;
+          try{ const src = await loadPhotoURL(pid); if(!src) continue; const sm = await bpShrink(src); ids.push(await store.saveOfferPhoto(sm)); }catch(e){}
+        }
+        pu.photos = ids; units.push(pu);
+      }
+    }catch(e){ if(b){ b.disabled = false; b.textContent = '✨ اعمل الصفحة وابعتها واتساب'; } return toast('مقدرتش أجهّز الصور، جرّب تاني'); }
+    if(b) b.textContent = 'بيعمل الصفحة...';
+    const now = Date.now();
+    const doc = {v:1, createdAt:now, by:S.me.uid, byName:S.me.name, teamId:teamOf(S.me.uid) || null, leadId:l.id, clientName:l.name || '', greet, note, kind,
+      agent:{name:S.me.name, phone:me.phone || '', photo:me.photo || ''}, units, resp:{}};
+    let oid;
+    try{ oid = await store.createOffer(doc); }
+    catch(e){ if(b){ b.disabled = false; b.textContent = '✨ اعمل الصفحة وابعتها واتساب'; } return toast('مقدرتش أعمل الصفحة: ' + fbError(e)); }
+    const o = {id:oid, ...doc};
+    S.offers = [o, ...(S.offers || []).filter(x => x.id !== oid)];
+    store.updateLeads([l.id], {lastOfferAt:now}, {at:now, by:S.me.uid, byName:S.me.name, status:l.status, note:`✨ اتبعتله عرض Blue Private (${sel.length} وحدات): ${sel.map(bpUnitTitle).join(' / ')}`}).catch(() => {});
+    store.addActivity({type:'upload', at:now, by:S.me.uid, byName:S.me.name, note:`✨ بعت عرض Blue Private لـ ${l.name || 'عميل'} (${sel.length} وحدات)`, teamId:teamOf(S.me.uid) || null}).catch(() => {});
+    App.open(l.id);
+    App.bpWa(oid);
+  },
+  bpWa(oid){
+    const o = (S.offers || []).find(x => x.id === oid); if(!o) return;
+    const l = leadById(o.leadId), ph = l && l.phone;
+    const url = `https://wa.me/${ph ? waNum(ph) : ''}?text=${encodeURIComponent(bpWaText(o))}`;
+    const w = window.open(url, '_blank'); if(!w) location.href = url;
+  },
+  bpCopy(oid){
+    const t = bpLink(oid);
+    try{ navigator.clipboard.writeText(t).then(() => toast('اللينك اتنسخ ✓'), () => toast(t)); }catch(e){ toast(t); }
   },
 });
 </script>
