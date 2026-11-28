@@ -2447,15 +2447,20 @@ function bpWaText(o){
   return `${o.greet ? o.greet + '، ' : ''}أهلاً بيك 👋\nمعاك ${o.agent && o.agent.name || S.me.name} من Blue Real Estate.\nجهزتلك ${n === 1 ? 'اختيار' : n === 2 ? 'اختيارين' : n + ' اختيارات'} على طلبك، تقدر تشوفهم براحتك من هنا:\n${bpLink(o.id)}\n\nومش هكلمك غير في الميعاد اللي تختاره من الصفحة 🙏`;
 }
 // العميل رد من الصفحة: إشعار للسيلز اللي بعت العرض
+// آخر رد شفناه لكل عرض بيتحفظ على الجهاز، فلو العميل فتح العرض والأبلكيشن مقفول، الإشعار بييجي أول ما تفتحه
+function bpSeenLoad(){ try{ return JSON.parse(localStorage.getItem('blueBpSeen_' + S.me.uid) || '{}') || {}; }catch(e){ return {}; } }
+function bpSeenSave(m){ try{ localStorage.setItem('blueBpSeen_' + S.me.uid, JSON.stringify(m)); }catch(e){} }
 function bpOnOffers(list){
-  const prev = S._bpPrev || {}, first = !S._bpReady, next = {};
+  if(!S._bpReady){ S._bpPrev = bpSeenLoad(); S._bpReady = true; }
+  const prev = S._bpPrev || {}, next = {}, recent = Date.now() - 14 * DAY;
   list.forEach(o => {
     const r = o.resp || {}; next[o.id] = JSON.stringify(r);
-    if(first || prev[o.id] === next[o.id] || o.by !== S.me.uid) return;
+    if(o.by !== S.me.uid || prev[o.id] === next[o.id]) return;
+    if(prev[o.id] === undefined && (o.createdAt || 0) < recent) return;   // عروض قديمة قبل الميزة دي: من غير إشعارات
     const p = prev[o.id] ? JSON.parse(prev[o.id]) : {}, who = o.greet || o.clientName || 'العميل';
     const U = o.units || [], nm = id => { const u = U.find(x => x.id === id); return u ? `${u.type}${u.area ? ' ' + u.area + ' م²' : ''}${u.project ? ' · ' + u.project : ''}` : 'وحدة'; };
     const add = (text, ic, kind) => notiAdd({key:`bp|${o.id}|${kind}`, k:'lead', leadId:o.leadId, ic, text, last:Date.now()});
-    if(r.seenAt && (r.opens || 0) > (p.opens || 0)) add(`${who} فاتح عرض Blue Private دلوقتي — ده وقت حلو تتواصل`, '👀', 'seen');
+    if(r.seenAt && (r.opens || 0) > (p.opens || 0)) add(Date.now() - (r.lastSeen || 0) < 10 * 6e4 ? `${who} فاتح عرض Blue Private دلوقتي — ده وقت حلو تتواصل` : `${who} فتح عرض Blue Private ${ago(r.lastSeen || r.seenAt)}`, '👀', 'seen');
     if(r.slot && r.slot !== p.slot) add(`${who} عايزك تكلمه: ${BP_SLOTS[r.slot] || r.slot}`, '📞', 'slot');
     const pl = p.likes || {};
     Object.entries(r.likes || {}).forEach(([k, v]) => { if(pl[k] !== v && v === 'like') add(`${who} عجبته: ${nm(k)}`, '👍', 'like' + k); });
@@ -2463,7 +2468,7 @@ function bpOnOffers(list){
     (r.viewing || []).forEach(k => { if(!pv.has(k)) add(`${who} عايز يعاين: ${nm(k)}`, '📅', 'vw' + k); });
     beep(r.viewing && r.viewing.length > (p.viewing || []).length ? 'lead' : 'info');
   });
-  S._bpPrev = next; S._bpReady = true;
+  S._bpPrev = {...prev, ...next}; bpSeenSave(S._bpPrev);
 }
 
 /* ---------- إشعارات بتستنى لحد ما تدوس عليها، وكل إشعار بيفتح المحتوى بتاعه ---------- */
@@ -2589,7 +2594,7 @@ function onAuth(me){
     if(S.me.role === 'sales') notiSeenSet(Date.now());
     S.leads = list; S.leadsLoaded = true; vwResume(); render();
   }));
-  S.offers = []; S._bpReady = false; S._bpPrev = {};
+  S.offers = []; S._bpReady = false; S._bpPrev = null;
   S.unsub.push(store.onOffers(list => { S.offers = list; try{ bpOnOffers(list); }catch(e){} }));
   S.unsub.push(store.onActivities(a => { S.acts = a; try{ notiFromActs(a); }catch(e){} if(S.tab === 'activity') render(); }));
   S.photoCache = {}; S.ownerCache = {}; S.inv = null; S.units = []; S.unitPages = {}; S._unitsSeen = false;
