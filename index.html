@@ -1190,7 +1190,7 @@ function unitsView(){
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="margin:6px 2px 10px">الوحدات (${S.units.filter(canSeePending).length})</h2>
       <div class="row" style="flex:none;gap:6px"><button class="btn mini mkbtn" onclick="App.go('market')">🌐 السوق</button><button class="btn mini" style="background:#0B2A5B;color:#fff" onclick="App.primList()">🏗️ مشاريع</button><button class="btn mini" onclick="App.unitForm()">＋ وحدة</button>
-      ${isBoss() ? `<label class="btn ghost mini">رفع شيت<input type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="App.invFile(this.files[0])"></label>` : ''}</div></div>
+      ${isBoss() || isMkt() ? `<label class="btn ghost mini" title="ارفع شيت عمر: الجديد يتضاف واللي اتغيّر يتحدّث">⬆ زامن شيت<input type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="App.invFile(this.files[0])"></label><button class="btn ghost mini" onclick="App.invExport()">⬇ نزّل الشيت</button>` : ''}</div></div>
     ${isBoss() && dupGroups().length ? (() => { const g = dupGroups(), extra = g.reduce((n, a) => n + a.length - 1, 0); return `<div class="card" style="margin-bottom:10px;background:#FEF2F2;border-color:#FCA5A5">
       <b style="color:#B91C1C">⚠️ فيه ${extra} نسخة مكررة لـ ${g.length} وحدة (نفس الكود متسجل أكتر من مرة)</b>
       <div class="muted" style="font-size:12.5px">غالبًا الشيت اترفع أكتر من مرة. التنظيف بيسيب نسخة واحدة من كل وحدة (اللي فيها صور ولوكيشن وبيانات أكتر) ويمسح الباقي.</div>
@@ -1623,6 +1623,8 @@ const INV_FIELDS = [ // الترتيب مهم: الأعمدة الأطول ال�
   ['bua', ['bua', 'مساحة', 'area']], ['finishing', ['finishing', 'تشطيب']], ['floor', ['floor', 'دور']], ['bedrooms', ['bedroom', 'غرف', 'rooms']],
   ['bathrooms', ['bathroom', 'حمام']], ['price', ['price', 'سعر']], ['delivery', ['delivery', 'استلام']], ['agent', ['agent', 'سيلز', 'الموظف']]
 ];
+const INV_SYNC = ['price', 'otherPrice', 'floor', 'bedrooms', 'bathrooms', 'finishing', 'delivery', 'deliveryDate', 'downPayment', 'bua', 'land', 'type', 'phase'];
+const INV_LABEL = {price:'السعر', otherPrice:'سعر تاني', floor:'الدور', bedrooms:'الغرف', bathrooms:'الحمامات', finishing:'التشطيب', delivery:'الاستلام', deliveryDate:'تاريخ الاستلام', downPayment:'المقدم', bua:'المساحة', land:'الأرض', type:'النوع', phase:'المرحلة', purpose:'بيع/إيجار'};
 function invMap(headers){
   const h = headers.map(x => String(x).toLowerCase().replace(/[\\\/]/g, ' ').replace(/\s+/g, ' ').trim());
   const used = new Set(), map = {};
@@ -1653,15 +1655,27 @@ function parsePurpose(v){
 }
 function invPrepare(){
   const I = S.inv, m = I.map, get = (r, f) => m[f] >= 0 && m[f] !== undefined ? String(r[m[f]] ?? '').trim() : '';
-  const have = new Set(S.units.map(u => String(u.code || '').toLowerCase()).filter(Boolean));
-  const seen = new Set(), units = [], agents = {}; let dup = 0, empty = 0;
+  const byCode = new Map(S.units.filter(u => u.code).map(u => [String(u.code).toLowerCase(), u]));
+  const nk = v => String(v || '').toLowerCase().replace(/[\s\-_/]+/g, '');
+  const byOwner = new Map(S.units.filter(u => u.ownerKey && u.unitNo).map(u => [u.ownerKey + '|' + nk(u.unitNo) + '|' + projKey(u.project), u]));
+  const seen = new Set(), units = [], agents = {}, updates = []; let dup = 0, empty = 0, same = 0;
   I.rows.forEach(r => {
     const project = get(r, 'project'), price = get(r, 'price'), oPhone = get(r, 'ownerPhone'), type = get(r, 'type');
     if(!project && !price && !oPhone && !type){ empty++; return; }
     let code = get(r, 'code');
     const ck = code.toLowerCase();
-    if(ck && (have.has(ck) || seen.has(ck))){ dup++; return; }
+    if(ck && seen.has(ck)){ dup++; return; }
     if(ck) seen.add(ck);
+    // الوحدة موجودة في الـCRM؟ (بالكود، أو برقم المالك + رقم الوحدة + الكمبوند) → تحديث مش إضافة
+    const ok = ownerKeyOf(normalizePhone(get(r, 'ownerPhone'))), un = get(r, 'unitNo');
+    const ex = (ck && byCode.get(ck)) || (ok && un ? byOwner.get(ok + '|' + nk(un) + '|' + projKey(project)) : null);
+    if(ex){
+      const ch = {};
+      INV_SYNC.forEach(f => { const v = get(r, f); if(v && String(ex[f] ?? '').trim() !== v) ch[f] = v; });
+      const pu = parsePurpose(get(r, 'purpose')); if(pu && pu !== ex.purpose) ch.purpose = pu;
+      if(Object.keys(ch).length) updates.push({u:ex, ch}); else same++;
+      return;
+    }
     const agentRaw = get(r, 'agent');
     if(agentRaw) agents[agentRaw] = (agents[agentRaw] || 0) + 1;
     const purpose = parsePurpose(get(r, 'purpose'));
@@ -1672,7 +1686,7 @@ function invPrepare(){
       downPayment:get(r, 'downPayment'), otherPrice:get(r, 'otherPrice'), agentRaw,
       _owner:{ownerName:get(r, 'ownerName'), ownerPhone:normalizePhone(get(r, 'ownerPhone')), otherPhone:get(r, 'otherPhone')}});
   });
-  return {units, agents, dup, empty};
+  return {units, agents, dup, empty, updates, same};
 }
 function invImportView(){
   const I = S.inv, P = invPrepare();
@@ -1685,8 +1699,10 @@ function invImportView(){
     <h2>رفع شيت الإنفنتوري</h2>
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(I.fileName)}</b><button class="btn ghost mini" onclick="App.invCancel()">إلغاء</button></div>
-      <div style="margin-top:8px;font-size:14px"><span class="c-ok">${P.units.length} وحدة جاهزة</span>
-        ${P.dup ? ` · <span class="c-late">${P.dup} كود موجود قبل كده هيتشال</span>` : ''}${P.empty ? ` · <span class="muted">${P.empty} صف فاضي</span>` : ''}</div>
+      <div style="margin-top:8px;font-size:14px;line-height:1.9"><span class="c-ok">🆕 ${P.units.length} وحدة جديدة هتتضاف</span>
+        · <b>✏️ ${P.updates.length} وحدة موجودة اتغيّرت بياناتها</b> · <span class="muted">${P.same} وحدة زي ما هي</span>
+        ${P.dup ? ` · <span class="c-late">${P.dup} صف متكرر جوه الشيت</span>` : ''}${P.empty ? ` · <span class="muted">${P.empty} صف فاضي</span>` : ''}</div>
+      ${P.updates.length ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-size:13px">شوف التغييرات</summary><div style="font-size:12.5px;max-height:200px;overflow:auto;margin-top:6px">${P.updates.slice(0, 80).map(x => `<div style="padding:4px 0;border-bottom:1px solid var(--line)"><b>${esc(x.u.code || '')} · ${esc(x.u.project || '')} ${esc(x.u.unitNo || '')}</b>: ${Object.entries(x.ch).map(([k, v]) => `${INV_LABEL[k] || k} ${esc(x.u[k] || '—')} ← ${esc(v)}`).join('، ')}</div>`).join('')}</div></details>` : ''}
       <div class="muted" style="font-size:12.5px;margin-top:6px">اتعرّف على ${found} عمود: ${INV_FIELDS.filter(([f]) => I.map[f] !== undefined).map(([f]) => esc(I.headers[I.map[f]])).join('، ')}</div>
       ${I.map.ownerPhone === undefined ? `<div class="err">مش لاقي عمود رقم المالك (Owner Number)</div>` : ''}
     </div>
@@ -1696,7 +1712,7 @@ function invImportView(){
       ${agents.map(([a, n], i) => `<div class="dist-row"><div style="flex:1;min-width:0"><b dir="ltr">${esc(a)}</b> <span class="muted" style="font-size:12px">· ${n} وحدة</span></div>
         <select class="sel mini" onchange="App.invAgent(${i}, this.value)"><option value="">من غير سيلز</option>${cands.map(u => `<option value="${u.uid}" ${I.agentMap[a] === u.uid ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></div>`).join('') || '<div class="empty">مفيش عمود Agent</div>'}
     </div>
-    <button class="btn block" style="margin-top:14px" id="invBtn" onclick="App.invDo()" ${P.units.length ? '' : 'disabled'}>ارفع ${P.units.length} وحدة</button>`;
+    <button class="btn block" style="margin-top:14px" id="invBtn" onclick="App.invDo()" ${P.units.length || P.updates.length ? '' : 'disabled'}>${P.units.length || P.updates.length ? `زامن: ضيف ${P.units.length} وحدة وحدّث ${P.updates.length}` : 'الـCRM متزامن مع الشيت — مفيش جديد'}</button>`;
 }
 
 /* ---------------- الصور + الووتر مارك ---------------- */
@@ -6191,9 +6207,12 @@ Object.assign(App, {
       owners.push({id, data:{..._owner, agentId, teamId, unitId:id}});
     });
     try{
-      await store.importUnits(units, owners, (n, t) => { b.textContent = `بيرفع... ${n} من ${t}`; });
-      await store.addActivity({type:'upload', at:Date.now(), by:S.me.uid, byName:S.me.name, note:`رفع ${units.length} وحدة للإنفنتوري من ${S.inv.fileName}`, teamId:null});
-      S.inv = null; toast(`اترفع ${units.length} وحدة ✓`); render();
+      if(units.length) await store.importUnits(units, owners, (n, t) => { b.textContent = `بيرفع... ${n} من ${t}`; });
+      const byPage = {};
+      P.updates.forEach(({u, ch}) => { (byPage[u.page] = byPage[u.page] || {})[u.id] = {...ch, updatedAt:now, updatedBy:S.me.uid, updatedByName:S.me.name}; });
+      for(const [pid, map] of Object.entries(byPage)){ b.textContent = 'بيحدّث الوحدات...'; await store.patchUnits(pid, map); }
+      await store.addActivity({type:'upload', at:Date.now(), by:S.me.uid, byName:S.me.name, note:`زامن شيت الإنفنتوري ${S.inv.fileName}: ${units.length} وحدة جديدة و${P.updates.length} تحديث`, teamId:null});
+      S.inv = null; toast(`✓ اتضاف ${units.length} وحدة واتحدّث ${P.updates.length}`); render();
     }catch(e){ toast(fbError(e)); b.disabled = false; b.textContent = 'ارفع تاني'; }
   }
 });
@@ -6485,6 +6504,33 @@ Object.assign(App, {
   prQ(v, where){ S._prQ = v; const all = primList(), L = primFilter(all);
     if(where === 'list'){ const b = $('#prListBox'); if(b) b.innerHTML = primListBody(L, all); }
     else { const b = $('#prPickBox'); if(b) b.innerHTML = bpPrimPickBody(L); } },
+});
+
+/* ⬇ نزّل كل وحدات الـCRM كشيت إكسل بنفس أعمدة شيت الإنفنتوري (عشان شيت عمر يفضل متزامن) */
+Object.assign(App, {
+  async invExport(){
+    if(typeof XLSX === 'undefined') return toast('مكتبة الإكسل لسه بتحمّل، جرّب كمان ثانية');
+    if(S._invExp) return; S._invExp = true; toast('بيجهّز الشيت...');
+    try{
+      const L = uniqUnits(S.units.filter(u => !u.pendingDup));
+      const owners = {};
+      for(let i = 0; i < L.length; i += 25){
+        await Promise.all(L.slice(i, i + 25).map(async u => { try{ owners[u.id] = S.ownerCache[u.id] !== undefined ? S.ownerCache[u.id] : (S.ownerCache[u.id] = await store.getOwner(u.id)); }catch(e){ owners[u.id] = null; } }));
+      }
+      const H = ['Code', 'Date', 'Agent', 'Project', 'Phase', 'Unit Number', 'Sale / Rent', 'Type', 'BUA', 'Land', 'Finishing', 'Floor', 'Bedroom', 'Bathroom', 'Price', 'Other Price', 'Down Payment', 'Delivery', 'Delivery Date', 'Owner Name', 'Owner Number', 'Other Phone', 'Status', 'Last Update'];
+      const PUR = {sale:'Sale', rent:'Rent', both:'Sale / Rent'};
+      const rows = L.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).map(u => { const o = owners[u.id] || {};
+        return [u.code || '', u.date || (u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-GB') : ''), u.agentName || userName(u.agentId) || '', u.project || '', u.phase || '', u.unitNo || '',
+          PUR[u.purpose] || u.purpose || '', u.type || '', u.bua || '', u.land || '', u.finishing || '', u.floor || '', u.bedrooms || '', u.bathrooms || '', u.price || '', u.otherPrice || '',
+          u.downPayment || '', u.delivery || '', u.deliveryDate || '', o.ownerName || '', o.ownerPhone || '', o.otherPhone || '', u.status || '', u.updatedAt ? new Date(u.updatedAt).toLocaleDateString('en-GB') : ''];
+      });
+      const ws = XLSX.utils.aoa_to_sheet([H, ...rows]); ws['!cols'] = H.map(h => ({wch:Math.max(10, h.length + 2)}));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Inventory');
+      XLSX.writeFile(wb, `Blue-Inventory-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast(`اتنزل ${rows.length} وحدة ✓`);
+    }catch(e){ toast('مقدرتش أجهّز الشيت: ' + fbError(e)); }
+    S._invExp = false;
+  },
 });
 </script>
 </body>
