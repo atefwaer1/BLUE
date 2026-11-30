@@ -181,6 +181,12 @@ textarea.in{min-height:80px;resize:vertical}
 #toast.show{opacity:1;transform:translateX(-50%)}
 
 
+/* شريط شيت الوحدات: رفع وتنزيل في مستطيل واحد */
+.sheetbar{display:flex;align-items:stretch;gap:0;margin:0 0 10px;border:1.5px solid #0B2A5B;border-radius:12px;overflow:hidden;background:#fff}
+.sheetbar .sbl{display:flex;align-items:center;padding:0 10px;font-size:12.5px;font-weight:700;color:#0B2A5B;background:#EEF2F9;white-space:nowrap}
+.sheetbar .sbup,.sheetbar .sbdown{flex:1;display:flex;align-items:center;justify-content:center;gap:4px;padding:10px 6px;font:inherit;font-size:13.5px;font-weight:700;border:0;cursor:pointer;white-space:nowrap}
+.sheetbar .sbup{background:#0F766E;color:#fff}
+.sheetbar .sbdown{background:#B8955A;color:#fff;border-right:1.5px solid #0B2A5B}
 /* ✨ Blue Private */
 .bpmode{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;background:#EEF2F9;border-radius:12px;padding:4px;margin-bottom:4px}
 .bpmode button{border:0;border-radius:9px;padding:9px 6px;font:inherit;font-weight:700;background:transparent;color:#0B2A5B;cursor:pointer}
@@ -1190,7 +1196,10 @@ function unitsView(){
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:6px 2px 10px">الوحدات (${S.units.filter(canSeePending).length})</h2>
       <div class="row" style="flex:0 1 auto;gap:6px;flex-wrap:wrap;justify-content:flex-end;min-width:0"><button class="btn mini mkbtn" onclick="App.go('market')">🌐 السوق</button><button class="btn mini" style="background:#0B2A5B;color:#fff" onclick="App.primList()">🏗️ مشاريع</button><button class="btn mini" onclick="App.unitForm()">＋ وحدة</button>
-      ${isBoss() || isMkt() ? `<label class="btn ghost mini" title="ارفع شيت عمر: الجديد يتضاف واللي اتغيّر يتحدّث">⬆ زامن شيت<input type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="App.invFile(this.files[0])"></label><button class="btn ghost mini" onclick="App.invExport()">⬇ نزّل الشيت</button>` : ''}</div></div>
+      </div></div>
+    ${isBoss() || isMkt() ? `<div class="sheetbar"><span class="sbl">📊 شيت الوحدات</span>
+      <label class="sbup" title="ارفع الشيت: الجديد يتضاف واللي اتغيّر يتحدّث">⬆ رفع ومزامنة<input type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="App.invFile(this.files[0])"></label>
+      <button class="sbdown" onclick="App.invExport()">⬇ تنزيل الشيت</button></div>` : ''}
     ${isBoss() && dupGroups().length ? (() => { const g = dupGroups(), extra = g.reduce((n, a) => n + a.length - 1, 0); return `<div class="card" style="margin-bottom:10px;background:#FEF2F2;border-color:#FCA5A5">
       <b style="color:#B91C1C">⚠️ فيه ${extra} نسخة مكررة لـ ${g.length} وحدة (نفس الكود متسجل أكتر من مرة)</b>
       <div class="muted" style="font-size:12.5px">غالبًا الشيت اترفع أكتر من مرة. التنظيف بيسيب نسخة واحدة من كل وحدة (اللي فيها صور ولوكيشن وبيانات أكتر) ويمسح الباقي.</div>
