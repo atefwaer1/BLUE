@@ -1188,8 +1188,8 @@ function unitsView(){
   const agOpts = unitAgentOptions();
   const projs = S.ufOpen ? projectOptions() : [];
   return `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="margin:6px 2px 10px">الوحدات (${S.units.filter(canSeePending).length})</h2>
-      <div class="row" style="flex:none;gap:6px"><button class="btn mini mkbtn" onclick="App.go('market')">🌐 السوق</button><button class="btn mini" style="background:#0B2A5B;color:#fff" onclick="App.primList()">🏗️ مشاريع</button><button class="btn mini" onclick="App.unitForm()">＋ وحدة</button>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:6px 2px 10px">الوحدات (${S.units.filter(canSeePending).length})</h2>
+      <div class="row" style="flex:0 1 auto;gap:6px;flex-wrap:wrap;justify-content:flex-end;min-width:0"><button class="btn mini mkbtn" onclick="App.go('market')">🌐 السوق</button><button class="btn mini" style="background:#0B2A5B;color:#fff" onclick="App.primList()">🏗️ مشاريع</button><button class="btn mini" onclick="App.unitForm()">＋ وحدة</button>
       ${isBoss() || isMkt() ? `<label class="btn ghost mini" title="ارفع شيت عمر: الجديد يتضاف واللي اتغيّر يتحدّث">⬆ زامن شيت<input type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="App.invFile(this.files[0])"></label><button class="btn ghost mini" onclick="App.invExport()">⬇ نزّل الشيت</button>` : ''}</div></div>
     ${isBoss() && dupGroups().length ? (() => { const g = dupGroups(), extra = g.reduce((n, a) => n + a.length - 1, 0); return `<div class="card" style="margin-bottom:10px;background:#FEF2F2;border-color:#FCA5A5">
       <b style="color:#B91C1C">⚠️ فيه ${extra} نسخة مكررة لـ ${g.length} وحدة (نفس الكود متسجل أكتر من مرة)</b>
@@ -1656,6 +1656,7 @@ function parsePurpose(v){
 function invPrepare(){
   const I = S.inv, m = I.map, get = (r, f) => m[f] >= 0 && m[f] !== undefined ? String(r[m[f]] ?? '').trim() : '';
   const byCode = new Map(S.units.filter(u => u.code).map(u => [String(u.code).toLowerCase(), u]));
+  S.units.filter(u => u.srcCode).forEach(u => { const k = String(u.srcCode).toLowerCase(); if(!byCode.has(k)) byCode.set(k, u); });
   const nk = v => String(v || '').toLowerCase().replace(/[\s\-_/]+/g, '');
   const byOwner = new Map(S.units.filter(u => u.ownerKey && u.unitNo).map(u => [u.ownerKey + '|' + nk(u.unitNo) + '|' + projKey(u.project), u]));
   const seen = new Set(), units = [], agents = {}, updates = []; let dup = 0, empty = 0, same = 0;
@@ -1700,7 +1701,8 @@ function invImportView(){
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(I.fileName)}</b><button class="btn ghost mini" onclick="App.invCancel()">إلغاء</button></div>
       <div style="margin-top:8px;font-size:14px;line-height:1.9"><span class="c-ok">🆕 ${P.units.length} وحدة جديدة هتتضاف</span>
-        · <b>✏️ ${P.updates.length} وحدة موجودة اتغيّرت بياناتها</b> · <span class="muted">${P.same} وحدة زي ما هي</span>
+        · <b>✏️ ${P.updates.length} وحدة موجودة اتغيّرت بياناتها</b>
+        ${P.units.some(u => u.code && !/^BL-[0-9A-Z]{4,}$/i.test(u.code)) ? `<div class="muted" style="font-size:12.5px">الوحدات الجديدة بتاخد كود من تسلسل الـCRM (BL-…)، وكود الشيت بيتحفظ معاها في عمود "Sheet Code".</div>` : ''} · <span class="muted">${P.same} وحدة زي ما هي</span>
         ${P.dup ? ` · <span class="c-late">${P.dup} صف متكرر جوه الشيت</span>` : ''}${P.empty ? ` · <span class="muted">${P.empty} صف فاضي</span>` : ''}</div>
       ${P.updates.length ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-size:13px">شوف التغييرات</summary><div style="font-size:12.5px;max-height:200px;overflow:auto;margin-top:6px">${P.updates.slice(0, 80).map(x => `<div style="padding:4px 0;border-bottom:1px solid var(--line)"><b>${esc(x.u.code || '')} · ${esc(x.u.project || '')} ${esc(x.u.unitNo || '')}</b>: ${Object.entries(x.ch).map(([k, v]) => `${INV_LABEL[k] || k} ${esc(x.u[k] || '—')} ← ${esc(v)}`).join('، ')}</div>`).join('')}</div></details>` : ''}
       <div class="muted" style="font-size:12.5px;margin-top:6px">اتعرّف على ${found} عمود: ${INV_FIELDS.filter(([f]) => I.map[f] !== undefined).map(([f]) => esc(I.headers[I.map[f]])).join('، ')}</div>
@@ -6194,14 +6196,16 @@ Object.assign(App, {
     const P = invPrepare(), now = Date.now(), b = $('#invBtn');
     if(S._invBusy) return; S._invBusy = true; setTimeout(() => { S._invBusy = false; }, 15000);
     b.disabled = true;
-    const units = [], owners = [];
+    const units = [], owners = [], usedCodes = new Set(S.units.map(u => String(u.code || '').toUpperCase())); let k = 0;
     P.units.forEach((x, i) => {
       const id = newUid() + i.toString(36);
       const agentId = S.inv.agentMap[x.agentRaw] || null;
       const au = agentId ? S.users[agentId] : null;
       const teamId = agentId ? teamOf(agentId) : null;
       const {_owner, agentRaw, ...rest} = x;
-      units.push({...rest, id, code:rest.code || ('BL-' + (now + i).toString(36).toUpperCase().slice(-6)), agentId, agentName:au ? au.name : agentRaw, teamId,
+      const isCrm = /^BL-[0-9A-Z]{4,}$/i.test(rest.code || '');   // أكواد الـCRM بس اللي بتتقبل، غير كده كود جديد من تسلسل الـCRM
+      let code = isCrm ? rest.code.toUpperCase() : ''; while(!code || usedCodes.has(code)) code = 'BL-' + (now + i + k++).toString(36).toUpperCase().slice(-6); usedCodes.add(code);
+      units.push({...rest, id, code, srcCode:!isCrm && rest.code ? rest.code : '', agentId, agentName:au ? au.name : agentRaw, teamId,
         ownerKey:ownerKeyOf(_owner.ownerPhone) || ownerKeyOf(_owner.otherPhone), ownerNameKey:ownerNameKeyOf(_owner.ownerName),
         status:'available', availableFrom:null, photos:[], notes:'', createdAt:now, createdBy:S.me.uid, src:S.inv.fileName});
       owners.push({id, data:{..._owner, agentId, teamId, unitId:id}});
@@ -6517,12 +6521,12 @@ Object.assign(App, {
       for(let i = 0; i < L.length; i += 25){
         await Promise.all(L.slice(i, i + 25).map(async u => { try{ owners[u.id] = S.ownerCache[u.id] !== undefined ? S.ownerCache[u.id] : (S.ownerCache[u.id] = await store.getOwner(u.id)); }catch(e){ owners[u.id] = null; } }));
       }
-      const H = ['Code', 'Date', 'Agent', 'Project', 'Phase', 'Unit Number', 'Sale / Rent', 'Type', 'BUA', 'Land', 'Finishing', 'Floor', 'Bedroom', 'Bathroom', 'Price', 'Other Price', 'Down Payment', 'Delivery', 'Delivery Date', 'Owner Name', 'Owner Number', 'Other Phone', 'Status', 'Last Update'];
+      const H = ['Code', 'Date', 'Agent', 'Project', 'Phase', 'Unit Number', 'Sale / Rent', 'Type', 'BUA', 'Land', 'Finishing', 'Floor', 'Bedroom', 'Bathroom', 'Price', 'Other Price', 'Down Payment', 'Delivery', 'Delivery Date', 'Owner Name', 'Owner Number', 'Other Phone', 'Status', 'Last Update', 'Sheet Code'];
       const PUR = {sale:'Sale', rent:'Rent', both:'Sale / Rent'};
       const rows = L.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).map(u => { const o = owners[u.id] || {};
         return [u.code || '', u.date || (u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-GB') : ''), u.agentName || userName(u.agentId) || '', u.project || '', u.phase || '', u.unitNo || '',
           PUR[u.purpose] || u.purpose || '', u.type || '', u.bua || '', u.land || '', u.finishing || '', u.floor || '', u.bedrooms || '', u.bathrooms || '', u.price || '', u.otherPrice || '',
-          u.downPayment || '', u.delivery || '', u.deliveryDate || '', o.ownerName || '', o.ownerPhone || '', o.otherPhone || '', u.status || '', u.updatedAt ? new Date(u.updatedAt).toLocaleDateString('en-GB') : ''];
+          u.downPayment || '', u.delivery || '', u.deliveryDate || '', o.ownerName || '', o.ownerPhone || '', o.otherPhone || '', u.status || '', u.updatedAt ? new Date(u.updatedAt).toLocaleDateString('en-GB') : '', u.srcCode || ''];
       });
       const ws = XLSX.utils.aoa_to_sheet([H, ...rows]); ws['!cols'] = H.map(h => ({wch:Math.max(10, h.length + 2)}));
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Inventory');
